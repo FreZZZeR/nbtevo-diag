@@ -89,17 +89,23 @@ an independent reference (ISTA / cluster / a logger); otherwise it stays **n/a**
 `python -m pytest tests/` (or `python tests/test_signals.py`) runs the pure checks — catalog
 integrity and decode math — with no car and no evocode. [IDEmu](https://github.com/herrbimmer/IDEmu)
 provides a real QNX/HMI stand for plugin UI tests, with virtual CAN scenarios, record/replay, GPS,
-cluster and HUD. As checked on 2026-11-20 at upstream `d03ecd84f363`, it still has no HSFZ diagnostic
+cluster and HUD. As checked on 2026-11-21 at upstream `d03ecd84f363`, it still has no native HSFZ diagnostic
 endpoint (6801): its virtual CAN TCP server is not a UDS gateway. It therefore does not exercise
 this engine's diagnostic transport or validate real N57 DIDs and scalings; those need the car
 (or a mock gateway for protocol tests).
 
-[Multi-firmware PR #16](https://github.com/herrbimmer/IDEmu/pull/16) is open and unmerged as of 2026-11-20:
-head [`d73b049`](https://github.com/FreZZZeR/IDEmu/commit/d73b049d8f69e146b08018e8204a516a9bb7b501) includes main `d03ecd8`; GitHub
+[Multi-firmware PR #16](https://github.com/herrbimmer/IDEmu/pull/16) is open and unmerged as of 2026-11-21:
+head [`e751e38`](https://github.com/FreZZZeR/IDEmu/commit/e751e38db9edc9fc65e9fd57b02662ece34c7a98) includes main `d03ecd8`; GitHub
 reports `mergeable=true`, `clean`. Its four `007` profiles cold-boot to a live HMI; upstream also
-has the limited 18-03 `006_017_006` profile. Neither validates our `006_016_002`: its full matching
-SWFL/profile and HMI/plugin ABI remain unverified. Virtual CAN and a host-rendered map do not
-validate real N57/DSC data, BMW navigation or FSC acceptance.
+has the limited 18-03 `006_017_006` profile. Separately, our [fork](https://github.com/FreZZZeR/IDEmu/commit/e751e38db9edc9fc65e9fd57b02662ece34c7a98)
+locally validated the exact full `006_016_002 / NBTevo_N18032I / Build 66` set with profile `006016`
+on 2026-11-21: cold boot, six N57 reference app pages and CarPlay menus/hooks; a second run checked
+Android Auto's 18 checkboxes, eight radio choices and service lifecycle. Synthetic HSFZ data came
+from a private guest-loopback fixture, not IDEmu's virtual CAN or a real ECU. This establishes an
+exact-version HMI stand; it does not validate this engine's real N57/DSC readings, actuation, live
+phone/video/audio, physical HUD, BMW navigation or FSC acceptance. Direct controller/rotor input passed;
+default CCS input and map rendering remain unverified for `006016`. The 006 profile is a fork change,
+not merged upstream support.
 
 ## xDrive control — actuation, with a software fuse
 

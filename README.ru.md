@@ -29,8 +29,8 @@ FEM по HSFZ/UDS — на той же плоскости, где говорит
 
 - Один сокет к **шлюзу FEM `0x10`** достаёт каждый модуль по **целевому байту UDS** (HSFZ, не DoIP;
   без routing-activation). DDE `0x12`, EGS `0x18`, голова `0x63`.
-- Список модулей за один заход: функциональный TesterPresent `3E 00` → `0xDF`, каждый живой ECU
-  отвечает `7E`.
+- Для перечисления модулей CLI отправляет функциональный TesterPresent `3E 00` на `0xDF`, затем
+  проверяет каждый известный ECU напрямую. Неполученные ответы видны в результате.
 - **DTC:** `19 02 FF` по модулю, сессия по умолчанию, без SecurityAccess. Сброс: `14 FF FF FF`.
 - Живые значения: стандартные OBD mode-01 PID и BMW-специфичные DID через `22`.
 
@@ -43,21 +43,22 @@ pip install "nbtevo-diag[deploy]"       # + evocode[ssh]/paramiko, чтобы д
 
 nbtevo-diag catalog                          # каталог сигналов (офлайн, без машины)
 nbtevo-diag sgbd    FILE.prg --params        # прочитать EDIABAS SGBD -> каталог DID (UDS-22, офлайн)
-nbtevo-diag modules --host 169.254.x.x       # перечислить живые ECU
-nbtevo-diag dtc     --host 169.254.x.x       # прочитать память неисправностей (все модули)
-nbtevo-diag live    --host 169.254.x.x       # coolant/oil/boost/power/... вживую
-nbtevo-diag live    --host 169.254.x.x --n57 # дизель-гейджи N57 (заводские DID через 2C-F303)
-nbtevo-diag scan    --host 169.254.x.x --ecu 0x12 --hunt   # обнаружить DID для N57
+nbtevo-diag modules                           # проверить, какие ECU отвечают
+nbtevo-diag dtc                               # прочитать память неисправностей
+nbtevo-diag live                              # прочитать сигналы
+nbtevo-diag live --n57                        # сигналы N57 (заводские DID через 2C-F303)
+nbtevo-diag scan --ecu 0x12 --hunt             # обнаружить DID для N57
 ```
 
-`--host` — IP шлюза FEM (ENET ident-броадкаст / discovery в evocode).
+Команды чтения выбирают единственный найденный по ENET шлюз FEM/ZGW с `DIAGADR 0x10`.
+Укажите `--host IP` для явного выбора, в том числе если шлюзов нет в результате поиска или их несколько.
 
 ## Каталог сигналов — и что людям на самом деле нужно
 
 `nbtevo_diag/signals.py` — единый источник правды. У каждого сигнала есть **confidence**:
 
-- **✓ standard** — SAE J1979 OBD mode-01. Работает на дизеле, формулы стандартизированы, проверяется
-  сразу. Это уже закрывает добрую часть списка «приборка + OBD»: **coolant, oil temp, intake air,
+- **✓ standard** — SAE J1979 OBD mode-01 со стандартными формулами. При проверке на 335d DDE N57
+  не ответил на mode-01 через FEM. Эти PID включают **coolant, oil temp, intake air,
   ambient, RPM, speed, MAP/boost, MAF, load, throttle, pedal, timing, fuel rate & level, напряжение
   модуля, commanded EGR, run time**, и — числа «спортивных дисплеев» — **actual torque %, reference
   torque (Нм) и power** (крутящий × обороты).

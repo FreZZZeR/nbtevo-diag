@@ -73,5 +73,5 @@ def scan_all(hsfz, modules) -> dict:
         try:
             result[addr] = read_dtcs(hsfz, addr)
         except Exception as e:  # noqa: BLE001
-            result[addr] = str(e)
+            result[addr] = str(e) or type(e).__name__
     return result

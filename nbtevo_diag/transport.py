@@ -9,26 +9,35 @@ will speak the same wire to the gateway from the head unit itself (no adapter).
 """
 from __future__ import annotations
 
+import re
+import socket
+import subprocess
 import sys
+import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 from .signals import OBD, DYN, DYN_DID, Signal
 
 # evocode provides the transport. Prefer the installed package; fall back to the dev checkout.
 try:
-    from evocode.hsfz import Hsfz
-except Exception:  # pragma: no cover - dev convenience: fall back to a local evocode checkout
+    from evocode.hsfz import (
+        CTRL_ACK, CTRL_DATA, SRC_TESTER, TGT_GATEWAY, Hsfz as _EvocodeHsfz, HsfzError, discover,
+    )
+except ImportError:  # pragma: no cover - dev convenience: fall back to a local evocode checkout
     import os
     _ev = os.environ.get("EVOCODE_PATH") or os.path.expanduser("~/Documents/evocode")
     if os.path.isdir(_ev):
         sys.path.insert(0, _ev)
-    from evocode.hsfz import Hsfz  # noqa: E402
+    from evocode.hsfz import (  # noqa: E402
+        CTRL_ACK, CTRL_DATA, SRC_TESTER, TGT_GATEWAY, Hsfz as _EvocodeHsfz, HsfzError, discover,
+    )
 
 FUNCTIONAL = 0xDF  # functional/broadcast target
 TESTER_PRESENT = b"\x3e\x00"
+_REPLY_ECHO_BYTES = {0x01: 2, 0x19: 2, 0x22: 3, 0x3E: 2}  # service plus subfunction, PID or DID
 
-# Best-effort F30 module map for labelling + a fallback scan if functional discovery is quiet.
+# Best-effort F30 module map for labelling and direct polling.
 KNOWN_MODULES = {
     0x10: "FEM/BDC gateway",
     0x12: "DDE (engine, N57)",
@@ -45,6 +54,61 @@ class DiagError(Exception):
     pass
 
 
+def _other_reply(request: bytes, reply: bytes) -> bool:
+    echo_length = _REPLY_ECHO_BYTES.get(request[0]) if request else None
+    if echo_length is None or len(request) < echo_length or not reply:
+        return False
+    if reply[0] == 0x7F:
+        return len(reply) >= 3 and reply[1] != request[0]
+    reply_service = reply[0] - 0x40
+    reply_length = _REPLY_ECHO_BYTES.get(reply_service)
+    return (reply_length is not None and len(reply) >= reply_length
+            and (reply_service != request[0] or reply[1:reply_length] != request[1:reply_length]))
+
+
+class Hsfz(_EvocodeHsfz):
+    """Keep per-ECU replies and TCP frame boundaries intact across timeouts."""
+
+    def __init__(self, ip: str, source: int = SRC_TESTER, timeout: float = 15.0):
+        super().__init__(ip, source=source, timeout=timeout)
+        self._pending_bytes = bytearray()
+        self._read_offset = 0
+        self._pending_request: Optional[tuple[int, bytes]] = None
+
+    def reconnect(self, timeout: Optional[float] = None) -> Hsfz:
+        self._pending_bytes.clear()
+        return super().reconnect(timeout)
+
+    def request(self, target: int, uds: bytes, p2_star: float = 6.0) -> bytes:
+        self._pending_request = None if target == FUNCTIONAL else (target, uds)
+        try:
+            return super().request(target, uds, p2_star=p2_star)
+        finally:
+            self._pending_request = None
+
+    def _recv_frame(self) -> tuple[int, bytes]:
+        self._read_offset = 0
+        ctrl, body = super()._recv_frame()
+        del self._pending_bytes[:self._read_offset]
+        if self._pending_request is not None and ctrl == CTRL_DATA:
+            target, request = self._pending_request
+            if body[:2] != bytes([target, self.source]) or _other_reply(request, body[2:]):
+                return CTRL_ACK, b""  # Let evocode's request loop skip unrelated replies.
+        return ctrl, body
+
+    def _recv_exact(self, n: int) -> bytes:
+        # Commit bytes only after a full frame so a mid-frame timeout cannot shift the next header.
+        end = self._read_offset + n
+        while len(self._pending_bytes) < end:
+            chunk = self.sock.recv(end - len(self._pending_bytes))
+            if not chunk:
+                raise HsfzError("HSFZ peer closed the connection")
+            self._pending_bytes.extend(chunk)
+        chunk = bytes(self._pending_bytes[self._read_offset:end])
+        self._read_offset = end
+        return chunk
+
+
 @dataclass
 class Reading:
     sig: Signal
@@ -54,7 +118,38 @@ class Reading:
     err: str = ""
 
 
-def connect(gateway_ip: str, timeout: float = 15.0) -> Hsfz:
+def _link_local_ips() -> list[str]:
+    for cmd in (["ifconfig"], ["ip", "-o", "-4", "addr", "show", "scope", "link"]):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=2).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        ips = re.findall(r"\binet\s+(?:addr:)?(169\.254\.\d{1,3}\.\d{1,3})\b", out)
+        if ips:
+            return sorted(set(ips))
+    return []
+
+
+def find_gateway(timeout: float = 3.0) -> str:
+    """Find a single FEM/ZGW from the ENET ident replies."""
+    endpoints = set()
+    errors = []
+    for source in _link_local_ips() or ["0.0.0.0"]:
+        try:
+            endpoints.update((e.ip, e.diag_addr) for e in discover(source, timeout=timeout))
+        except (HsfzError, OSError, ValueError) as e:
+            errors.append(f"{source}: {e}")
+    gateways = {ip for ip, addr in endpoints if addr == TGT_GATEWAY}
+    if len(gateways) == 1 and not errors:
+        return gateways.pop()
+    seen = [f"{ip} (DIAGADR {'?' if addr is None else f'0x{addr:02X}'})" for ip, addr in endpoints]
+    detail = ", ".join(sorted(seen) + errors) or "no ident replies"
+    raise DiagError(f"ENET discovery did not find a unique FEM/ZGW (0x10): {detail}; specify --host")
+
+
+def connect(gateway_ip: Optional[str] = None, timeout: float = 15.0) -> Hsfz:
+    if gateway_ip is None:
+        gateway_ip = find_gateway(timeout=min(timeout, 3.0))
     return Hsfz(gateway_ip, timeout=timeout)
 
 
@@ -130,8 +225,8 @@ def read_signal(hsfz: Hsfz, sig: Signal) -> Reading:
             data = dyn_did(hsfz, sig.ecu, sig.addr, sig.decode.width)
         else:
             data = did(hsfz, sig.ecu, sig.addr)
-    except DiagError as e:
-        return Reading(sig, None, None, False, str(e))
+    except (DiagError, HsfzError, OSError) as e:
+        return Reading(sig, None, None, False, str(e) or type(e).__name__)
     try:
         val = sig.decode(data)
     except Exception as e:  # noqa: BLE001 - a short reply shouldn't crash a sweep
@@ -141,36 +236,67 @@ def read_signal(hsfz: Hsfz, sig: Signal) -> Reading:
     return Reading(sig, data, val, True)
 
 
-def discover_modules(hsfz: Hsfz, settle: float = 1.5) -> List[Tuple[int, str]]:
-    """Enumerate awake ECUs. Functional TesterPresent first; fall back to probing KNOWN_MODULES.
+@dataclass
+class ModuleReading:
+    addr: int
+    name: str
+    err: str = ""
 
-    The functional path (one `3E 00` to 0xDF, every awake ECU answers `7E` from its own
-    address) depends on the transport exposing per-frame source addresses; if it doesn't,
-    we probe the known addresses individually.
-    """
+
+def _tester_present_replies(hsfz: Hsfz, target: int, settle: float) -> Iterator[Tuple[int, str]]:
+    hsfz.send_only(target, TESTER_PRESENT)
+    tester = getattr(hsfz, "source", SRC_TESTER)
+    deadline = time.monotonic() + settle
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            ctrl, body = hsfz.recv_frame(timeout=remaining)
+        except (TimeoutError, socket.timeout):
+            return
+        if ctrl != CTRL_DATA or len(body) < 4:
+            continue
+        source, destination = body[:2]
+        if destination != tester or source == tester or target not in (FUNCTIONAL, source):
+            continue
+        if body[2:4] == b"\x7e\x00":
+            yield source, ""
+        elif body[2:4] == b"\x7f\x3e" and len(body) >= 5 and body[4] != 0x78:
+            yield source, f"TesterPresent NRC 0x{body[4]:02X}"
+
+
+def poll_modules(hsfz: Hsfz, settle: float = 1.5) -> List[ModuleReading]:
+    """Enumerate ECUs with functional and direct TesterPresent, including failed polls."""
     found: dict[int, str] = {}
+    sock = getattr(hsfz, "sock", None)
+    previous_timeout = sock.gettimeout() if sock is not None else None
     try:
-        hsfz.send_only(FUNCTIONAL, TESTER_PRESENT)
-        while True:
-            src, payload = hsfz.recv_frame(timeout=settle)
-            if payload and payload[0] == 0x7E:
-                found.setdefault(src, KNOWN_MODULES.get(src, "?"))
-    except Exception:
-        pass  # timeout / unsupported -> fall through to the scan
-    if not found:
-        for addr, name in KNOWN_MODULES.items():
+        try:
+            for addr, err in _tester_present_replies(hsfz, FUNCTIONAL, settle):
+                if addr not in found or found[addr]:
+                    found[addr] = err
+        except (HsfzError, OSError):
+            pass  # Functional addressing is optional on some gateways.
+        for addr in KNOWN_MODULES:
             try:
-                raw(hsfz, addr, TESTER_PRESENT, p2_star=1.0)
-                found[addr] = name
-            except Exception:
-                continue
-    # try to label unknowns by their ECU-name DID (F197), best-effort
-    for addr in list(found):
-        if found[addr] in ("?", ""):
+                _, err = next(_tester_present_replies(hsfz, addr, settle), (addr, "no TesterPresent response"))
+            except (HsfzError, OSError) as e:
+                err = str(e) or type(e).__name__
+            if addr not in found or not err:
+                found[addr] = err
+    finally:
+        if sock is not None:
+            sock.settimeout(previous_timeout)  # recv_frame changes the connected socket's timeout.
+    readings = []
+    for addr, err in sorted(found.items()):
+        name = KNOWN_MODULES.get(addr, "?")
+        if name == "?" and not err:
             try:
-                name = did(hsfz, addr, 0xF197).decode("latin1").strip("\x00 ")
-                if name:
-                    found[addr] = name
-            except Exception:
+                name = did(hsfz, addr, 0xF197).decode("latin1").strip("\x00 ") or name
+            except (DiagError, HsfzError, OSError):
                 pass
-    return sorted(found.items())
+        readings.append(ModuleReading(addr, name, err))
+    return readings
+
+
+def discover_modules(hsfz: Hsfz, settle: float = 1.5) -> List[Tuple[int, str]]:
+    """Enumerate ECUs that answer TesterPresent positively."""
+    return [(r.addr, r.name) for r in poll_modules(hsfz, settle) if not r.err]

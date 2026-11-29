@@ -29,7 +29,8 @@ HMI plugin so it runs from iDrive.
 
 - One socket to the **FEM gateway `0x10`** reaches every module by the **UDS target byte** (HSFZ, not
   DoIP; no routing-activation). DDE `0x12`, EGS `0x18`, head unit `0x63`.
-- Module list in one shot: functional TesterPresent `3E 00` → `0xDF`, every awake ECU answers `7E`.
+- Module enumeration sends functional TesterPresent `3E 00` to `0xDF`, then checks each known ECU
+  directly. Unanswered checks are shown in the result.
 - **DTCs:** `19 02 FF` per module, default session, no SecurityAccess. Clear: `14 FF FF FF`.
 - Live values: standard OBD mode-01 PIDs, and BMW-specific DIDs via `22`.
 
@@ -42,21 +43,22 @@ pip install "nbtevo-diag[deploy]"       # + evocode[ssh]/paramiko, to ship the a
 
 nbtevo-diag catalog                          # the signal catalog (offline, no car)
 nbtevo-diag sgbd    FILE.prg --params        # read an EDIABAS SGBD -> UDS-22 DID catalog (offline)
-nbtevo-diag modules --host 169.254.x.x       # enumerate awake ECUs
-nbtevo-diag dtc     --host 169.254.x.x       # read fault memory (all modules)
-nbtevo-diag live    --host 169.254.x.x       # coolant/oil/boost/power/... live
-nbtevo-diag live    --host 169.254.x.x --n57 # N57 diesel gauges (factory DIDs via 2C-F303)
-nbtevo-diag scan    --host 169.254.x.x --ecu 0x12 --hunt   # discover N57 DIDs
+nbtevo-diag modules                           # check which ECUs respond
+nbtevo-diag dtc                               # read fault memory
+nbtevo-diag live                              # read live signals
+nbtevo-diag live --n57                        # N57 diesel gauges (factory DIDs via 2C-F303)
+nbtevo-diag scan --ecu 0x12 --hunt             # discover N57 DIDs
 ```
 
-`--host` is the FEM gateway IP (ENET ident broadcast / evocode discovery).
+Read commands select the sole ENET endpoint with `DIAGADR 0x10` (FEM/ZGW). Pass `--host IP` for an
+explicit gateway or when discovery finds zero or multiple candidates.
 
 ## The signal catalog — and what people actually want
 
 `nbtevo_diag/signals.py` is the single source of truth. Each signal carries a **confidence**:
 
-- **✓ standard** — SAE J1979 OBD mode-01. Works on the diesel, standardised formulas, verifiable at
-  once. This already covers a lot of the "dashboard + OBD" wishlist: **coolant, oil temp, intake air,
+- **✓ standard** — SAE J1979 OBD mode-01 with standardised formulas. The 335d N57 DDE did not answer
+  mode-01 through the FEM in the field test. These PIDs cover **coolant, oil temp, intake air,
   ambient, RPM, speed, MAP/boost, MAF, load, throttle, pedal, timing, fuel rate & level, module
   voltage, commanded EGR, run time**, and — the "sport displays" numbers — **actual torque %,
   reference torque (Nm), and power** (torque × rpm).

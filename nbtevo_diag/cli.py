@@ -2,21 +2,22 @@
 
   nbtevo-diag catalog                      # list the signal catalog (offline, no car)
   nbtevo-diag sgbd FILE.prg [--params|--sig]  # read an EDIABAS SGBD -> UDS-22 DID catalog (offline)
-  nbtevo-diag modules --host IP            # enumerate awake ECUs
-  nbtevo-diag dtc     --host IP [--module 0x12]            # read fault memory
+  nbtevo-diag modules                      # check which ECUs respond
+  nbtevo-diag dtc     [--module 0x12]      # read fault memory
   nbtevo-diag dtc     --host IP --module 0x12 --clear --commit   # clear (gated)
-  nbtevo-diag live    --host IP [keys...]  # poll + display live signals
-  nbtevo-diag probe   --host IP [--group G]# read readable signals, show raw+decoded
-  nbtevo-diag scan    --host IP --ecu 0x12 [--hunt | --band 4000-5FFF]  # discover DIDs
+  nbtevo-diag live    [keys...]            # poll + display live signals
+  nbtevo-diag probe   [--group G]          # read signals, show raw+decoded
+  nbtevo-diag scan    --ecu 0x12 [--hunt | --band 4000-5FFF]  # discover DIDs
   nbtevo-diag deploy  --host IP build/app.so:/var/opt/hmi/.../app.so --collector nbtevo-col [--commit]
                                            # ship native artifact(s) over SSH (6801-lease aware)
 
---host is the FEM gateway IP from discovery (evocode: `python -m evocode ...` or the ENET
-ident broadcast). Everything is read-only except `dtc --clear --commit`.
+Read commands discover the FEM gateway over ENET by default. Pass --host to choose it explicitly.
 """
 from __future__ import annotations
 
 import argparse
+import math
+import sys
 from typing import Optional
 
 from . import control
@@ -28,9 +29,16 @@ from . import signals as sig
 from . import transport
 
 
-def _host(ap):
-    ap.add_argument("--host", required=True, help="FEM gateway IP (ENET)")
-    ap.add_argument("--timeout", type=float, default=15.0)
+def _timeout(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("timeout must be finite and greater than zero")
+    return seconds
+
+
+def _host(ap, *, required=False, help="FEM gateway IP (default: ENET discovery)"):
+    ap.add_argument("--host", required=required, help=help)
+    ap.add_argument("--timeout", type=_timeout, default=15.0)
 
 
 def cmd_catalog(a) -> int:
@@ -49,8 +57,9 @@ def cmd_catalog(a) -> int:
 def cmd_modules(a) -> int:
     h = transport.connect(a.host, a.timeout)
     try:
-        for addr, name in transport.discover_modules(h):
-            print("0x%02X  %s" % (addr, name))
+        for module in transport.poll_modules(h):
+            result = "  (%s)" % module.err if module.err else ""
+            print("0x%02X  %s%s" % (module.addr, module.name, result))
     finally:
         h.close()
     return 0
@@ -64,12 +73,15 @@ def cmd_dtc(a) -> int:
             done = dtcmod.clear_dtcs(h, ecu, commit=a.commit)
             print("cleared 0x%02X" % ecu if done else "dry-run (add --commit to clear 0x%02X)" % ecu)
             return 0
-        modules = [(int(a.module, 0), sig.BY_KEY.get("", None) and "" or transport.KNOWN_MODULES.get(int(a.module, 0), "?"))] \
-            if a.module else transport.discover_modules(h)
-        results = dtcmod.scan_all(h, modules)
+        if a.module:
+            ecu = int(a.module, 0)
+            modules = {ecu: transport.KNOWN_MODULES.get(ecu, "?")}
+        else:
+            modules = {m.addr: m.name for m in transport.poll_modules(h)}
+        results = dtcmod.scan_all(h, modules.items())
         total = 0
         for addr, res in results.items():
-            name = transport.KNOWN_MODULES.get(addr, "?")
+            name = modules[addr]
             if isinstance(res, str):
                 print("0x%02X %-22s  (%s)" % (addr, name, res))
                 continue
@@ -158,6 +170,8 @@ def cmd_scan(a) -> int:
             for hh in probemod.scan_dids(h, ecu, range(lo, hi + 1)):
                 if hh.ok:
                     print("  DID %04X  raw=%s" % (hh.did, hh.raw))
+                else:
+                    print("  DID %04X  (%s)" % (hh.did, hh.note))
     finally:
         h.close()
     return 0
@@ -291,20 +305,28 @@ def main(argv: Optional[list] = None) -> int:
 
     p = sub.add_parser("deploy", help="ship native artifact(s) to the head unit over SSH "
                        "(6801-lease aware; dry-run unless --commit)")
-    _host(p)
+    _host(p, required=True, help="head-unit SSH address")
     p.add_argument("artifacts", nargs="+", metavar="LOCAL:REMOTE",
                    help="local path : absolute on-unit path (repeatable)")
     _ssh_args(p)
     p.set_defaults(fn=cmd_deploy)
 
     p = sub.add_parser("deploy-revert", help="restore the *.orig backups a prior deploy kept")
-    _host(p)
+    _host(p, required=True, help="head-unit SSH address")
     p.add_argument("remote", nargs="+", help="absolute on-unit path(s) to revert")
     _ssh_args(p)
     p.set_defaults(fn=cmd_deploy_revert)
 
     a = ap.parse_args(argv)
-    return a.fn(a)
+    if a.cmd == "dtc" and a.clear and (not a.host or not a.module):
+        ap.error("dtc --clear requires --host and --module")
+    if a.cmd == "xdrive" and a.mode != "status" and not a.host:
+        ap.error("xdrive %s requires --host" % a.mode)
+    try:
+        return a.fn(a)
+    except (transport.DiagError, transport.HsfzError, OSError, ValueError) as exc:
+        print(f"nbtevo-diag: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

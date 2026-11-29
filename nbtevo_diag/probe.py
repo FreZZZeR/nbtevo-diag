@@ -50,7 +50,7 @@ def scan_dids(hsfz, ecu: int, dids: Iterable[int]) -> List[DidHit]:
             if "0x31" not in msg:
                 hits.append(DidHit(d, False, "", msg))
         except Exception as e:  # noqa: BLE001
-            hits.append(DidHit(d, False, "", str(e)))
+            hits.append(DidHit(d, False, "", str(e) or type(e).__name__))
     return [h for h in hits if h.ok or h.note]
 
 

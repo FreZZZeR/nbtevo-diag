@@ -38,7 +38,7 @@ HMI plugin so it runs from iDrive.
 
 ```bash
 pip install nbtevo-diag                 # core: diagnostics over ENET (pulls evocode)
-pip install "nbtevo-diag[deploy]"       # + evocode[ssh]/paramiko, to ship the app to the head unit
+pip install "nbtevo-diag[deploy]"       # + SSH support for head-unit snapshots and deployment
 # or from a checkout:  pip install -e .
 
 nbtevo-diag catalog                          # the signal catalog (offline, no car)
@@ -52,6 +52,24 @@ nbtevo-diag scan --ecu 0x12 --hunt             # discover N57 DIDs
 
 Read commands select the sole ENET endpoint with `DIAGADR 0x10` (FEM/ZGW). Pass `--host IP` for an
 explicit gateway or when discovery finds zero or multiple candidates.
+
+## Read-only head-unit snapshots
+
+```bash
+nbtevo-diag snapshot --ssh-host HU_IP --key PATH -o /tmp/hu-before.json
+nbtevo-diag snapshot --ssh-host HU_IP --key PATH -o /tmp/hu-after.json
+nbtevo-diag snapshot-diff /tmp/hu-before.json /tmp/hu-after.json
+```
+
+`--ssh-host` addresses the head unit. The optional `--host` addresses the diagnostic gateway for
+the head unit's DTCs. The snapshot records firmware and system versions, processes, application
+inventories, watchdog logs and restart evidence from OMAP and Jacinto. Each source reports
+availability and keeps the output it produced. DTC fields `current_failure` (`testFailed`) and
+`confirmed` report separate status bits. Unsupported bits are `null`.
+
+`snapshot-diff` reads the two local JSON files and shows per-source changes and DTC entries by code.
+If a DTC read was unavailable, the comparison leaves DTC changes unknown. Long text diffs are
+capped, with the captured output available in the snapshots.
 
 ## The signal catalog — and what people actually want
 

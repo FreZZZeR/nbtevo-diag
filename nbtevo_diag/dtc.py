@@ -11,11 +11,13 @@ from typing import List
 from . import transport
 
 # ISO 14229 DTC status bits
+TEST_FAILED = 0x01
+CONFIRMED = 0x08
 STATUS_BITS = [
-    (0x01, "testFailed"),
+    (TEST_FAILED, "testFailed"),
     (0x02, "failedThisCycle"),
     (0x04, "pending"),
-    (0x08, "confirmed"),
+    (CONFIRMED, "confirmed"),
     (0x10, "notCompletedSinceClear"),
     (0x20, "failedSinceClear"),
     (0x40, "notCompletedThisCycle"),
@@ -32,28 +34,41 @@ class Dtc:
     def hex(self) -> str:
         return "%06X" % self.code
 
-    def flags(self) -> List[str]:
-        return [name for bit, name in STATUS_BITS if self.status & bit]
+    def flags(self, mask: int = 0xFF) -> List[str]:
+        return [name for bit, name in STATUS_BITS if self.status & mask & bit]
+
+    @property
+    def current_failure(self) -> bool:
+        return bool(self.status & TEST_FAILED)
+
+    @property
+    def confirmed(self) -> bool:
+        return bool(self.status & CONFIRMED)
 
     @property
     def active(self) -> bool:
-        return bool(self.status & (0x01 | 0x08))  # testFailed or confirmed
+        return self.current_failure or self.confirmed
 
     def __str__(self) -> str:
         return "%s  [%02X %s]" % (self.hex, self.status, ",".join(self.flags()) or "-")
 
 
-def read_dtcs(hsfz, ecu: int) -> List[Dtc]:
-    """reportDTCByStatusMask(0xFF). Returns every stored DTC with its status byte."""
+def read_dtc_report(hsfz, ecu: int) -> tuple[int, List[Dtc]]:
+    """Read the supported status bits and every reported DTC with its raw status byte."""
     r = transport.raw(hsfz, ecu, b"\x19\x02\xff")
-    if len(r) < 3 or r[0] != 0x59 or r[1] != 0x02:
+    if len(r) < 3 or r[:2] != b"\x59\x02" or (len(r) - 3) % 4:
         raise transport.DiagError("unexpected DTC reply: " + r.hex())
     body = r[3:]  # after 59 02 <statusAvailabilityMask>
     out = []
-    for i in range(0, len(body) - 3, 4):
-        code = (body[i] << 16) | (body[i + 1] << 8) | body[i + 2]
+    for i in range(0, len(body), 4):
+        code = int.from_bytes(body[i:i + 3], "big")
         out.append(Dtc(code, body[i + 3]))
-    return out
+    return r[2], out
+
+
+def read_dtcs(hsfz, ecu: int) -> List[Dtc]:
+    """reportDTCByStatusMask(0xFF). Returns every reported DTC with its status byte."""
+    return read_dtc_report(hsfz, ecu)[1]
 
 
 def clear_dtcs(hsfz, ecu: int, commit: bool = False) -> bool:

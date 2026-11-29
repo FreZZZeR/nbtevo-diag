@@ -8,6 +8,8 @@
   nbtevo-diag live    [keys...]            # poll + display live signals
   nbtevo-diag probe   [--group G]          # read signals, show raw+decoded
   nbtevo-diag scan    --ecu 0x12 [--hunt | --band 4000-5FFF]  # discover DIDs
+  nbtevo-diag snapshot --ssh-host HU_IP -o before.json      # capture head-unit diagnostics
+  nbtevo-diag snapshot-diff before.json after.json          # compare locally
   nbtevo-diag deploy  --host IP build/app.so:/var/opt/hmi/.../app.so --collector nbtevo-col [--commit]
                                            # ship native artifact(s) over SSH (6801-lease aware)
 
@@ -16,8 +18,12 @@ Read commands discover the FEM gateway over ENET by default. Pass --host to choo
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import os
 import sys
+from contextlib import nullcontext
+from pathlib import Path
 from typing import Optional
 
 from . import control
@@ -26,6 +32,7 @@ from . import dtc as dtcmod
 from . import probe as probemod
 from . import sgbd as sgbdmod
 from . import signals as sig
+from . import snapshot
 from . import transport
 
 
@@ -79,18 +86,21 @@ def cmd_dtc(a) -> int:
         else:
             modules = {m.addr: m.name for m in transport.poll_modules(h)}
         results = dtcmod.scan_all(h, modules.items())
-        total = 0
+        current_total = confirmed_total = 0
         for addr, res in results.items():
             name = modules[addr]
             if isinstance(res, str):
                 print("0x%02X %-22s  (%s)" % (addr, name, res))
                 continue
-            active = [d for d in res if d.active]
-            total += len(active)
-            print("0x%02X %-22s  %d DTC(s), %d active" % (addr, name, len(res), len(active)))
+            current = sum(d.current_failure for d in res)
+            confirmed = sum(d.confirmed for d in res)
+            current_total += current
+            confirmed_total += confirmed
+            print("0x%02X %-22s  %d DTC(s), %d test failed, %d confirmed"
+                  % (addr, name, len(res), current, confirmed))
             for d in res:
                 print("      %s" % d)
-        print("\ntotal active DTCs: %d" % total)
+        print("\ntotal DTCs: %d test failed, %d confirmed" % (current_total, confirmed_total))
     finally:
         h.close()
     return 0
@@ -179,7 +189,6 @@ def cmd_scan(a) -> int:
 
 def _consent(h) -> None:
     """VIN gate — a commit write is refused unless it's the car you declared you own."""
-    import os
     want = os.environ.get("NBTEVO_OWN_VIN")
     if not want:
         raise SystemExit("refusing --commit: set NBTEVO_OWN_VIN to your own car's VIN")
@@ -229,6 +238,25 @@ def _ssh_conn(a) -> dict:
     return conn
 
 
+def cmd_snapshot(a) -> int:
+    if a.output is not None and a.output.exists():
+        raise FileExistsError(f"output already exists: {a.output}")
+    report = snapshot.capture(a.ssh_host, a.host, **_ssh_conn(a))
+    if a.output is None:
+        output = nullcontext(sys.stdout)
+    else:
+        output = open(a.output, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600))
+    with output as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
+    return 0
+
+
+def cmd_snapshot_diff(a) -> int:
+    print(json.dumps(snapshot.compare_files(a.before, a.after), indent=2))
+    return 0
+
+
 def cmd_deploy(a) -> int:
     ok = depmod.deploy(a.host, _parse_artifacts(a.artifacts), mount=a.mount, restart=a.restart,
                        collectors=a.collector or (), start_collectors_cmd=a.start_collectors,
@@ -244,6 +272,13 @@ def cmd_deploy_revert(a) -> int:
     return 0 if (ok or not a.commit) else 1
 
 
+def _ssh_auth_args(p) -> None:
+    p.add_argument("--user", default="root")
+    p.add_argument("--key", help="SSH private key file")
+    p.add_argument("--port", type=int, default=22)
+    p.add_argument("--modern", action="store_true", help="modern sshd (skip legacy ssh-rsa coercion)")
+
+
 def _ssh_args(p) -> None:
     p.add_argument("--collector", action="append",
                    help="on-HU collector process name to pause for the transfer (repeatable)")
@@ -251,10 +286,7 @@ def _ssh_args(p) -> None:
     p.add_argument("--restart", help="HMI restart after the swap: 'appreset' (HMI-only, PID-verified) "
                    "or a literal remote command; for a full stock re-read use `evocode reset` (UDS 11 01)")
     p.add_argument("--mount", default="/fs/sda0", help="partition to remount rw (default /fs/sda0)")
-    p.add_argument("--user", default="root")
-    p.add_argument("--key", help="SSH private key file")
-    p.add_argument("--port", type=int, default=22)
-    p.add_argument("--modern", action="store_true", help="modern sshd (skip legacy ssh-rsa coercion)")
+    _ssh_auth_args(p)
     p.add_argument("--commit", action="store_true", help="perform it (VIN-gated); default dry-run")
 
 
@@ -294,6 +326,18 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--hunt", action="store_true", help="try the catalog's N57 candidate DIDs (each on its own ECU; --ecu ignored)")
     p.add_argument("--band", default="4000-5FFF", help="DID range hex, e.g. 4000-5FFF")
     p.set_defaults(fn=cmd_scan)
+
+    p = sub.add_parser("snapshot", help="capture read-only HU diagnostics as JSON")
+    _host(p)
+    _ssh_auth_args(p)
+    p.add_argument("--ssh-host", required=True, help="head-unit SSH address")
+    p.add_argument("-o", "--output", type=Path, help="create a JSON file (default: stdout)")
+    p.set_defaults(fn=cmd_snapshot)
+
+    p = sub.add_parser("snapshot-diff", help="compare two saved snapshots offline")
+    p.add_argument("before", type=Path)
+    p.add_argument("after", type=Path)
+    p.set_defaults(fn=cmd_snapshot_diff)
 
     p = sub.add_parser("xdrive", help="xDelete-style temporary RWD (actuation; dry-run unless --commit)")
     _host(p)

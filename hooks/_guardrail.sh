@@ -5,7 +5,7 @@
 # paths, and refuses the work git identity. The content scan ALWAYS excludes this hooks/
 # directory, so the literal patterns below never flag themselves.
 #
-# Tune by editing GUARD_RE. Shared verbatim across evocode / nbtevo-diag / nbtevo-id6-apps.
+# Tune by editing GUARD_RE. Shared verbatim across nbtcode / nbtevo-diag / nbtevo-id6-apps.
 
 # Extended-regex (ERE) of tokens that must never reach a commit or a push.
 GUARD_RE='WBA8F71090K465354|ititov|@ourgapps\.com|/Users/[A-Za-z]'

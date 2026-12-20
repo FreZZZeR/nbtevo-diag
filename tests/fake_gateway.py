@@ -1,4 +1,4 @@
-"""A canned HSFZ/UDS gateway for offline tests — duck-types evocode's Hsfz.
+"""A canned HSFZ/UDS gateway for offline tests — duck-types nbtcode's Hsfz.
 
 Register canned replies per (ecu, request-bytes); `request()` returns the registered
 response, or a UDS negative response (7F ..) for anything unregistered. This lets the

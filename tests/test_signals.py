@@ -1,4 +1,4 @@
-"""Offline checks — no car, no evocode needed (signals/probe are pure)."""
+"""Offline checks — no car, no nbtcode needed (signals/probe are pure)."""
 import os
 import sys
 

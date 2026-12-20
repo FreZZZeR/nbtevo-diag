@@ -1,7 +1,7 @@
 # Guardrail hooks (mandatory)
 
 Committed git hooks that refuse to **publish** private data and run the tests before a push.
-Shared verbatim across `evocode`, `nbtevo-diag`, `nbtevo-id6-apps` (only `run-tests.sh` differs).
+Shared verbatim across `nbtcode`, `nbtevo-diag`, `nbtevo-id6-apps` (only `run-tests.sh` differs).
 
 ## Activate (once per clone)
 

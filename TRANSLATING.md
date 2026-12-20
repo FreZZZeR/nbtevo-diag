@@ -45,7 +45,7 @@ line of each file you translate.
 - **Translate** prose, headings, table text, and explanations.
 - **Keep verbatim** (do not translate): code blocks, commands, flags, file paths, identifiers,
   DID/PID values, hex, UDS service ids, signal keys, `confidence` tier names (`standard`,
-  `computed`, `bmw-candidate`, `probe`), `nbtevo-diag` / `evocode` subcommand names. A reader of any
+  `computed`, `bmw-candidate`, `probe`), `nbtevo-diag` / `nbtcode` subcommand names. A reader of any
   language runs the same `nbtevo-diag scan --host IP --ecu 0x12 --hunt`.
 - Keep relative links pointing at the **same language** where a translation exists (a Russian doc
   links to `hooks/README.ru.md`), and fall back to the English target where it doesn't.

@@ -5,7 +5,7 @@
 On-head-unit diagnostics for the **BMW NBT EVO** (built for an **F30 335d**, N57 diesel, iDrive6):
 fault codes across modules and live engine/vehicle sensors, shown **in iDrive, with no OBD
 adapter**. The head unit already sits on the car's diagnostic network — it reaches every module
-through the FEM gateway over HSFZ/UDS, the same plane evocode speaks. No dongle, no phone.
+through the FEM gateway over HSFZ/UDS, the same plane nbtcode speaks. No dongle, no phone.
 
 > Owner's car only, over a local connection. Reads are safe; the one write (clear DTCs) is gated
 > behind `--commit`. It never touches coding, FSC or firmware.
@@ -17,7 +17,7 @@ through the FEM gateway over HSFZ/UDS, the same plane evocode speaks. No dongle,
 2. **Collector** — a C worker on the head unit, polls the internal gateway (HSFZ 6801 → UDS) and
    feeds the plugin. Template: ID6_apps `collector.c`.
 3. **Data engine** — the DID map, decode math and DTC logic. **This repo, in Python, is that engine**
-   (Phase 0), built on evocode's transport so it can be developed and the signals *discovered* from a
+   (Phase 0), built on nbtcode's transport so it can be developed and the signals *discovered* from a
    laptop over ENET before any native code exists.
 
 **Phase 0 (now):** the Python engine + CLI — read DTCs, read the signals we already know, and
@@ -37,7 +37,7 @@ HMI plugin so it runs from iDrive.
 ## Install & use (Phase 0, from a dev machine on ENET)
 
 ```bash
-pip install nbtevo-diag                 # core: diagnostics over ENET (pulls evocode)
+pip install nbtevo-diag                 # core: diagnostics over ENET (pulls nbtcode)
 pip install "nbtevo-diag[deploy]"       # + SSH support for head-unit snapshots and deployment
 # or from a checkout:  pip install -e .
 
@@ -107,7 +107,7 @@ an independent reference (ISTA / cluster / a logger); otherwise it stays **n/a**
 ## Testing without the car
 
 `python -m pytest tests/` (or `python tests/test_signals.py`) runs the pure checks — catalog
-integrity and decode math — with no car and no evocode. [IDEmu](https://github.com/herrbimmer/IDEmu)
+integrity and decode math — with no car and no nbtcode. [IDEmu](https://github.com/herrbimmer/IDEmu)
 provides a real QNX/HMI stand for plugin UI tests, with virtual CAN scenarios, record/replay, GPS,
 cluster and HUD. As checked on 2026-11-21 at upstream `d03ecd84f363`, it still has no native HSFZ diagnostic
 endpoint (6801): its virtual CAN TCP server is not a UDS gateway. It therefore does not exercise
@@ -162,6 +162,12 @@ nbtevo-diag xdrive --host IP awd --commit    # restore AWD
 > factory-confirmed from ISTA `dsc_25.prg` + `lmv_01.prg`; still verify the read-back on your car
 > (upstream #68 reports `0x0F1860` may not engage).
 
+For the N57/DSC_25 path, speed and engine state come from the factory DDE signals
+`4C14` and `5955` through dynamic DID F303, using the catalog's decoding and plausibility
+bounds. Mode-01 is not used on that path. Fractional speed is preserved: any nonzero speed
+blocks RWD. Missing, refused, short or implausible readings also block it. The 340i-style
+variants keep their OBD checks. These N57 readings still need validation on the car.
+
 ## Deploy — ship the native app to the head unit
 
 The on-car layer ([nbtevo-id6-apps](https://github.com/FreZZZeR/nbtevo-id6-apps): collector +
@@ -169,10 +175,10 @@ HMI plugin) is **delivered by this Python layer**, not by forking anyone's insta
 does two things, both reversible and dry-run by default:
 
 - **6801-lease coordination.** The on-head-unit collectors hold a private loopback lease on the
-  single diagnostic gateway (TCP 6801) that a laptop can't see — so running evocode/diag while a
+  single diagnostic gateway (TCP 6801) that a laptop can't see — so running nbtcode/diag while a
   collector is live means mutual timeouts. `deploy` (and any diagnostic session) **pauses the
   collectors** for its duration and restarts them after (`collectors_paused`).
-- **Safe multi-file install** over the unit's dev SSH, reusing evocode's `fw` choreography (keep a
+- **Safe multi-file install** over the unit's dev SSH, reusing nbtcode's `fw` choreography (keep a
   first `.orig` backup → upload a same-partition temp → verify the on-unit byte count → atomic
   rename-over → chmod), and **all-or-nothing**: any failure rolls the whole set back.
 
@@ -189,11 +195,11 @@ nbtevo-diag deploy-revert --host IP /var/opt/hmi/data/ID5/Plugins/Gauges/libNbtG
 > The write path is **not yet exercised on a live unit** (it is host-tested against a fake unit).
 > The collector process name(s) are supplied by you — they are the on-car app's, not hard-coded.
 > `--restart appreset` restarts just the HMI (PID-verified — some heads' appreset returns 0 without
-> resetting); for a full stock re-read with no power-cycle use `evocode reset` (UDS 11 01).
+> resetting); for a full stock re-read with no power-cycle use `nbtcode reset` (UDS 11 01).
 
 ## Credits
 
-Built on the diagnostic plane of **evocode** (transport/UDS). Transport RE, module addressing and the
+Built on the diagnostic plane of **nbtcode** (transport/UDS). Transport RE, module addressing and the
 plugin SDK from **[vandelayautollc/nbt-evo-toolkit](https://github.com/vandelayautollc/nbt-evo-toolkit)**
 (MIT). Live-signal collector pattern and B58 candidate DIDs from
 **[inotbarnacle/ID6_apps_prerelease](https://github.com/inotbarnacle/ID6_apps_prerelease)**. Plugin

@@ -1,4 +1,4 @@
-"""Thin transport over evocode's HSFZ/UDS — the only car-touching layer.
+"""Thin transport over nbtcode's HSFZ/UDS — the only car-touching layer.
 
 One socket to the FEM gateway (0x10) reaches every module by the UDS target byte
 (no routing-activation; these cars are HSFZ, not DoIP). Everything here is read-only
@@ -19,17 +19,17 @@ from typing import Iterator, List, Optional, Tuple
 
 from .signals import OBD, DYN, DYN_DID, Signal
 
-# evocode provides the transport. Prefer the installed package; fall back to the dev checkout.
+# nbtcode provides the transport. Prefer the installed package; fall back to the dev checkout.
 try:
-    from evocode.hsfz import (
+    from nbtcode.hsfz import (
         CTRL_ACK, CTRL_DATA, SRC_TESTER, TGT_GATEWAY, Hsfz as _EvocodeHsfz, HsfzError, discover,
     )
-except ImportError:  # pragma: no cover - dev convenience: fall back to a local evocode checkout
+except ImportError:  # pragma: no cover - dev convenience: fall back to a local nbtcode checkout
     import os
-    _ev = os.environ.get("EVOCODE_PATH") or os.path.expanduser("~/Documents/evocode")
+    _ev = os.environ.get("NBTCODE_PATH") or os.path.expanduser("~/Documents/nbtcode")
     if os.path.isdir(_ev):
         sys.path.insert(0, _ev)
-    from evocode.hsfz import (  # noqa: E402
+    from nbtcode.hsfz import (  # noqa: E402
         CTRL_ACK, CTRL_DATA, SRC_TESTER, TGT_GATEWAY, Hsfz as _EvocodeHsfz, HsfzError, discover,
     )
 
@@ -93,7 +93,7 @@ class Hsfz(_EvocodeHsfz):
         if self._pending_request is not None and ctrl == CTRL_DATA:
             target, request = self._pending_request
             if body[:2] != bytes([target, self.source]) or _other_reply(request, body[2:]):
-                return CTRL_ACK, b""  # Let evocode's request loop skip unrelated replies.
+                return CTRL_ACK, b""  # Let nbtcode's request loop skip unrelated replies.
         return ctrl, body
 
     def _recv_exact(self, n: int) -> bytes:

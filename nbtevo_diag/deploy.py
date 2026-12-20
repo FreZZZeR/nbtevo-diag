@@ -4,17 +4,17 @@ The on-car layer (nbtevo-id6-apps: collector + HMI plugin) is DELIVERED by this 
 **not** by forking ID6_apps' Go installer. Two jobs live here:
 
 1. **6801-lease coordination.** The on-HU collectors arbitrate the single diagnostic gateway
-   (TCP 6801) through a private loopback lease the laptop can't see. Running evocode /
+   (TCP 6801) through a private loopback lease the laptop can't see. Running nbtcode /
    nbtevo-diag diagnostics while a collector is live = mutual timeouts. So a laptop session
    PAUSES the collectors (`collectors_paused`) for its duration, then restarts them.
 
 2. **Safe multi-file install.** Ship the collector binary + the HMI plugin `.so` over the unit's
-   dev SSH, each with evocode.fw's choreography (keep a first `.orig` backup -> upload a temp on
+   dev SSH, each with nbtcode.fw's choreography (keep a first `.orig` backup -> upload a temp on
    the same partition -> verify the on-unit byte-count -> atomic rename-over -> chmod), and
    **all-or-nothing**: if any file fails, roll the whole set back.
 
 Dry-run by default; a real write needs ``commit=True`` and the ``NBTEVO_OWN_VIN`` consent gate.
-SSH transport is reused from evocode.fw (the legacy-KEX handling the old QNX sshd needs lives
+SSH transport is reused from nbtcode.fw (the legacy-KEX handling the old QNX sshd needs lives
 there); the deploy logic talks to a small ``Remote`` seam so it is host-testable with a fake.
 """
 from __future__ import annotations
@@ -26,17 +26,17 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence, Tuple
 
-# evocode provides the SSH transport. Prefer the installed package; fall back to a dev checkout
+# nbtcode provides the SSH transport. Prefer the installed package; fall back to a dev checkout
 # (same convenience as transport.py). fw.py imports paramiko lazily, so this import is cheap and
 # works even without the ssh extra — only SshRemote.connect/put/get actually need paramiko.
 try:
-    from evocode import fw
+    from nbtcode import fw
 except Exception:  # pragma: no cover - dev convenience
     import sys
-    _ev = os.environ.get("EVOCODE_PATH") or os.path.expanduser("~/Documents/evocode")
+    _ev = os.environ.get("NBTCODE_PATH") or os.path.expanduser("~/Documents/nbtcode")
     if os.path.isdir(_ev):
         sys.path.insert(0, _ev)
-    from evocode import fw  # noqa: E402
+    from nbtcode import fw  # noqa: E402
 
 _q = shlex.quote
 
@@ -49,7 +49,7 @@ class DeployError(Exception):
 class Remote:
     """Minimal remote-shell interface deploy needs: run a command, upload bytes.
 
-    The real one (SshRemote) wraps evocode.fw over one connection; tests use an in-memory fake.
+    The real one (SshRemote) wraps nbtcode.fw over one connection; tests use an in-memory fake.
     """
     def run(self, cmd: str) -> Tuple[int, str, str]:
         raise NotImplementedError
@@ -59,7 +59,7 @@ class Remote:
 
 
 class SshRemote(Remote):
-    """A Remote over evocode.fw — one connection, QNX legacy ssh-rsa handled in fw.connect."""
+    """A Remote over nbtcode.fw — one connection, QNX legacy ssh-rsa handled in fw.connect."""
     def __init__(self, cli):
         self._cli = cli
 
@@ -184,7 +184,7 @@ def _install_one(rem: Remote, art: Artifact, log: Callable) -> Callable[[], None
 # without a full reboot. The tool lives at one of these paths; it is NOT boloreset/transport/flash
 # (bootloader / service modes — never touch those). On some heads appreset returns 0 but does not
 # actually reset (missing libsys_dsi_servicebroker); a real restart gives HmiMain3D a *new* PID, so
-# we verify by PID. When appreset doesn't take, reboot the stock way instead: ``evocode reset``
+# we verify by PID. When appreset doesn't take, reboot the stock way instead: ``nbtcode reset``
 # (UDS 11 01, a full re-read with no power-cycle).
 _ONOFF_BINS = ("/opt/core/bin/OnOffDSICommander", "/opt/car/bin/OnOffDSICommander")
 
@@ -207,14 +207,14 @@ def restart_hmi(rem: Remote, *, wait: int = 20, log: Callable = print) -> bool:
 
     Returns True only if HmiMain3D actually came back with a *different* PID (appreset can return 0
     yet not reset). Never touches boloreset/transport/flash. When it doesn't take, reboot the stock
-    way: ``evocode reset`` (UDS 11 01).  ponytail: assumes QNX ``pidin``; no-op-safe if it's absent.
+    way: ``nbtcode reset`` (UDS 11 01).  ponytail: assumes QNX ``pidin``; no-op-safe if it's absent.
     """
     onoff = next((b for b in _ONOFF_BINS if _exists(rem, b)), None)
     if not onoff:
         _rc, out, _e = rem.run("command -v OnOffDSICommander")
         onoff = out.strip() or None
     if not onoff:
-        log("  restart: no OnOffDSICommander on the unit — reboot with `evocode reset` (UDS 11 01)")
+        log("  restart: no OnOffDSICommander on the unit — reboot with `nbtcode reset` (UDS 11 01)")
         return False
     before = _hmi_pid(rem)
     rem.run("%s appreset" % _q(onoff))
@@ -222,7 +222,7 @@ def restart_hmi(rem: Remote, *, wait: int = 20, log: Callable = print) -> bool:
     after = _hmi_pid(rem)
     ok = bool(after) and after != before
     log("  restart: appreset %s (HmiMain3D %s -> %s)"
-        % ("OK" if ok else "did NOT take — reboot with `evocode reset`", before, after))
+        % ("OK" if ok else "did NOT take — reboot with `nbtcode reset`", before, after))
     return ok
 
 

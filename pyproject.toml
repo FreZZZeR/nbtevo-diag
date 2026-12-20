@@ -17,15 +17,15 @@ classifiers = [
     "Topic :: Software Development :: Embedded Systems",
     "Operating System :: OS Independent",
 ]
-# Transport/UDS come from evocode (same diagnostic plane), on PyPI as `evocode`. The core needs
-# only that; the `deploy` extra pulls evocode's `ssh` extra (paramiko) to ship the native app to
+# Transport/UDS come from nbtcode (same diagnostic plane), on PyPI as `nbtcode`. The core needs
+# only that; the `deploy` extra pulls nbtcode's `ssh` extra (paramiko) to ship the native app to
 # the head unit over its dev SSH. Phase 0 runs from a dev machine over ENET.
-dependencies = ["evocode>=0.4"]
+dependencies = ["nbtcode>=0.4"]
 
 [project.optional-dependencies]
-# deploy pins >=0.5: the restart path falls back to `evocode reset` (ECUReset 11 01, new in 0.5),
-# so the full delivery install must carry it. brings paramiko in via evocode's ssh extra.
-deploy = ["evocode[ssh]>=0.5"]
+# deploy pins >=0.5: the restart path falls back to `nbtcode reset` (ECUReset 11 01, new in 0.5),
+# so the full delivery install must carry it. brings paramiko in via nbtcode's ssh extra.
+deploy = ["nbtcode[ssh]>=0.5"]
 test = ["pytest>=7"]
 
 [project.urls]

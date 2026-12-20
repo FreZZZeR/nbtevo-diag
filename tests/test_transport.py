@@ -1,8 +1,8 @@
 """Offline transport + DTC tests against a canned gateway (FakeHsfz) — no car.
 
 Covers the paths test_signals.py doesn't: the UDS/OBD request-reply plumbing in
-transport.py and the 19 02 FF parse in dtc.py. Needs evocode importable (transport
-imports it); the dev checkout at ~/Documents/evocode or an installed evocode both work.
+transport.py and the 19 02 FF parse in dtc.py. Needs nbtcode importable (transport
+imports it); the dev checkout at ~/Documents/nbtcode or an installed nbtcode both work.
 """
 import os
 import sys
@@ -112,28 +112,85 @@ def test_n57_computed_gauges():
     assert c["power"] == round(signals.power_kw(600.0, 3000.0), 1)  # ~188.5 kW
 
 
+class N57Xdrive(FakeHsfz):
+    """DSC/LMV on a gateway whose DDE rejects mode-01 and direct DID reads."""
+
+    def __init__(self, speed=b"\x00\x00", rpm=b"\x06\x40"):
+        super().__init__()
+        self.dde = AppendingDde({0x4C14: speed, 0x5955: rpm})
+        self.seen = []
+        self.on_did(0x29, 0xF150, b"\x0f\x18\x60")
+        self.on_did(0x18, 0xDA2E, b"\x00")
+        self.on(0x29, b"\x2e\xdb\xe1\x00", b"\x6e\xdb\xe1")
+        self.on_did(0x19, 0x4002, b"\x09\xc4\x28")
+
+    def request(self, ecu, uds, p2_star=6.0):
+        self.seen.append((ecu, bytes(uds)))
+        if ecu == 0x12:
+            return self.dde.request(ecu, uds, p2_star)
+        return super().request(ecu, uds, p2_star)
+
+
 def test_xdrive_dsc25_engage():
-    # F30 N57 DSC_25 (0x0F1860): engine RUNNING, stopped, Park -> engage RWD, read back on the LMV.
     from nbtevo_diag import control as c
-    gw = (FakeHsfz()
-          .on_did(c.DSC, c.DID_VARIANT, bytes([0x0F, 0x18, 0x60]))   # variant 0x0F1860
-          .on_obd(c.DME, 0x0D, bytes([0]))                            # speed 0
-          .on_did(c.EGS, c.DID_GEAR, bytes([0]))                      # Park
-          .on_obd(c.DME, 0x0C, bytes([0x0A, 0x00]))                   # rpm != 0 -> engine running
-          .on(c.DSC, b"\x2e\xdb\xe1\x00", b"\x6e\xdb\xe1")            # 2E DBE1 00 -> positive
-          .on_did(c.LMV, c.DID_LMV_MODE, bytes([0x09, 0xc4, 0x70])))  # LMV byte-2 0x70 -> RWD
+    gw = N57Xdrive()
     st = c.status(gw)
     assert st["variant"] == 0x0F1860 and st["supported"] and st["mode"] == "RWD", st
+    assert st["speed"] == 0 and st["engine"] == "running", st
     done, msg = c.set_mode(gw, c.RWD, commit=True)
     assert done, msg
-    # engine OFF must block DSC_25 engage (engine-running is required, not waivable)
-    off = (FakeHsfz()
-           .on_did(c.DSC, c.DID_VARIANT, bytes([0x0F, 0x18, 0x60]))
-           .on_obd(c.DME, 0x0D, bytes([0]))
-           .on_did(c.EGS, c.DID_GEAR, bytes([0]))
-           .on_obd(c.DME, 0x0C, bytes([0, 0])))                       # rpm 0 -> engine off
-    done2, msg2 = c.set_mode(off, c.RWD, commit=True)
-    assert not done2 and "RUNNING" in msg2, msg2
+    # Both conditions must use the factory DYN catalog, without paying a mode-01 timeout.
+    assert (c.DME, b"\x2c\x01\xf3\x03\x4c\x14\x01\x02") in gw.seen
+    assert (c.DME, b"\x2c\x01\xf3\x03\x59\x55\x01\x02") in gw.seen
+    assert not any(req[0] == 0x01 for _, req in gw.seen)
+
+
+def test_xdrive_dsc25_blocks_bad_conditions():
+    from nbtevo_diag import control as c
+    for kwargs, reason in [
+        ({"rpm": b"\x00\x00"}, "RUNNING"),
+        ({"speed": b"\x00\x01"}, "moving"),  # 0.004578 km/h must NOT round to a stop
+        ({"speed": b""}, "vehicle speed"),
+        ({"rpm": b"\x01"}, "engine state"),
+        ({"speed": b"\xff\xff"}, "vehicle speed"),  # implausible
+        ({"rpm": b"\xff\xff"}, "engine state"),
+    ]:
+        gw = N57Xdrive(**kwargs)
+        done, msg = c.set_mode(gw, c.RWD, commit=True, require_engine_off=False)
+        assert not done and reason in msg, (kwargs, msg)
+        assert not any(req[0] == 0x2E for _, req in gw.seen), gw.seen
+    for did in (0x4C14, 0x5955):
+        gw = N57Xdrive()
+        del gw.dde.values[did]  # NRC31 from define also blocks the write
+        assert not c.set_mode(gw, c.RWD, commit=True)[0]
+        assert not any(req[0] == 0x2E for _, req in gw.seen)
+
+
+def test_xdrive_dsc25_dry_run_and_timeout():
+    from nbtevo_diag import control as c
+    gw = N57Xdrive()
+    done, msg = c.set_mode(gw, c.RWD)
+    assert not done and "DRY RUN" in msg
+    assert not any(req[0] == 0x2E for _, req in gw.seen)
+    class Offline:
+        def request(self, *args, **kwargs):
+            raise OSError("gateway disconnected")
+    assert c.read_speed(Offline(), dde=True) is None
+    assert c.read_engine_running(Offline(), dde=True) is None
+
+
+def test_xdrive_340i_keeps_obd_checks():
+    from nbtevo_diag import control as c
+    gw = (FakeHsfz().on_did(c.DSC, c.DID_VARIANT, b"\x0f\x28\x50")
+          .on_obd(c.DME, 0x0D, b"\x00").on_obd(c.DME, 0x0C, b"\x00\x00")
+          .on_did(c.EGS, c.DID_GEAR, b"\x00")
+          .on(c.DSC, b"\x2e\xdb\xe1\x00", b"\x6e\xdb\xe1")
+          .on_did(c.DSC, c.DID_CAPABILITY, b"\x00"))
+    assert c.status(gw)["engine"] == "off"
+    assert c.set_mode(gw, c.RWD, commit=True)[0]
+    gw.on_obd(c.DME, 0x0C, b"\x06\x40")
+    done, msg = c.set_mode(gw, c.RWD, commit=True)
+    assert not done and "engine is running" in msg
 
 
 def test_nrc_unknown_request_raises():

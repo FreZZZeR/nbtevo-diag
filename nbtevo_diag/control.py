@@ -28,6 +28,7 @@ Two DSC generations are handled: the 340i-style variants (0x0F2510 / 0x0F2850 �
 engine OFF, read the mode back on the DSC) and the F30 N57's **F-series DSC_25 (0x0F1860)** —
 engage with the engine RUNNING, read the mode back on the LMV transfer case (0x19). The DSC_25
 path is factory-confirmed from ISTA dsc_25.prg (DBE1 = LMV_FUNKTION, SERVICE 22;2E) + lmv_01.prg.
+Speed/RPM on this path use the N57 catalog's dynamic DDE DIDs, not the silent mode-01 path.
 Still your car, your risk, and one owner (upstream #68) reports 0x0F1860 doesn't engage — so
 verify the read-back on the car before trusting it.
 """
@@ -36,7 +37,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from . import transport
+from . import signals, transport
 
 DSC = 0x29          # stability/DSC module — commands the transfer case
 EGS = 0x18          # transmission (gear / Park)
@@ -64,7 +65,7 @@ class Interlock:
     reasons: List[str]
 
 
-def check_interlock(speed_kmh: Optional[int], in_park: Optional[bool], engine_running: Optional[bool],
+def check_interlock(speed_kmh: Optional[float], in_park: Optional[bool], engine_running: Optional[bool],
                     require_park: bool = True, require_engine_off: bool = True,
                     require_engine_running: bool = False) -> Interlock:
     """The software fuse. Pure — unit-testable without a car.
@@ -78,7 +79,7 @@ def check_interlock(speed_kmh: Optional[int], in_park: Optional[bool], engine_ru
     if speed_kmh is None:
         reasons.append("could not read vehicle speed — refusing")
     elif speed_kmh != 0:
-        reasons.append("vehicle is moving (%d km/h) — engage RWD only at a standstill" % speed_kmh)
+        reasons.append("vehicle is moving (%.3f km/h) — engage RWD only at a standstill" % speed_kmh)
     if require_park:
         if in_park is None:
             reasons.append("could not confirm Park — refusing (use require_park=False to waive)")
@@ -110,8 +111,11 @@ def _variant(hsfz) -> Optional[int]:
     return None
 
 
-def read_speed(hsfz) -> Optional[int]:
+def read_speed(hsfz, dde: bool = False) -> Optional[float]:
     try:
+        if dde:
+            r = transport.read_signal(hsfz, signals.BY_KEY["speed_dde"])
+            return r.value if r.ok else None  # keep fractional km/h: any motion blocks RWD
         return transport.obd(hsfz, DME, 0x0D)[0]
     except Exception:  # noqa: BLE001
         return None
@@ -124,8 +128,11 @@ def read_park(hsfz) -> Optional[bool]:
         return None
 
 
-def read_engine_running(hsfz) -> Optional[bool]:
+def read_engine_running(hsfz, dde: bool = False) -> Optional[bool]:
     try:
+        if dde:
+            r = transport.read_signal(hsfz, signals.BY_KEY["rpm_dde"])
+            return (r.value != 0) if r.ok else None
         d = transport.obd(hsfz, DME, 0x0C)  # rpm; both bytes zero == engine off (as ID6_apps checks)
         return (d[0] | d[1]) != 0
     except Exception:  # noqa: BLE001
@@ -155,13 +162,13 @@ def read_mode_lmv(hsfz) -> Optional[str]:
 
 def status(hsfz) -> dict:
     var = _variant(hsfz)
-    er = read_engine_running(hsfz)
     dsc25 = var in SUPPORTED_DSC25
+    er = read_engine_running(hsfz, dde=dsc25)
     return {
         "variant": var,
         "supported": var in SUPPORTED_VARIANTS,
         "mode": read_mode_lmv(hsfz) if dsc25 else read_mode(hsfz),
-        "speed": read_speed(hsfz),
+        "speed": read_speed(hsfz, dde=dsc25),
         "park": read_park(hsfz),
         "engine": None if er is None else ("running" if er else "off"),
     }
@@ -183,7 +190,8 @@ def set_mode(hsfz, target: int, commit: bool = False, require_park: bool = True,
     if target == RWD:
         # DSC_25 engages with the engine RUNNING (off makes the write prove nothing); the 340i
         # path wants it off. Standstill + Park hold either way.
-        lock = check_interlock(read_speed(hsfz), read_park(hsfz), read_engine_running(hsfz),
+        lock = check_interlock(read_speed(hsfz, dde=dsc25), read_park(hsfz),
+                               read_engine_running(hsfz, dde=dsc25),
                                require_park,
                                require_engine_off=False if dsc25 else require_engine_off,
                                require_engine_running=dsc25)
